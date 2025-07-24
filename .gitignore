@@ -1,0 +1,12 @@
+# Python virtual environment
+venv/
+
+# File with secret API keys
+.env
+
+# Python cache files
+__pycache__/
+*.pyc
+
+# Ignore Excel files to avoid tracking data changes in version control
+*.xlsx
