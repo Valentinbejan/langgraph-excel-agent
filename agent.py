@@ -5,24 +5,34 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-# Import our NEW, smarter tools
-from generic_excel_tools import answer_question_from_excel, add_row_to_excel
+# Import the final, complete toolset
+from generic_excel_tools import (
+    inspect_excel_file, 
+    answer_question_from_excel, 
+    add_row_to_named_sheet, 
+    find_and_add_row_in_excel
+)
 
 load_dotenv()
 
-# The new, simpler list of tools
-tools = [answer_question_from_excel, add_row_to_excel]
+# The final, most versatile tool list
+tools = [
+    inspect_excel_file, 
+    answer_question_from_excel, 
+    add_row_to_named_sheet, 
+    find_and_add_row_in_excel
+]
 tool_node = ToolNode(tools)
 
-# The agent definition is the same, but it's now bound to the new tools
+# Configure the model to use the new tools
 model = ChatOpenAI(
     model="deepseek/deepseek-chat-v3-0324:free",
     temperature=0,
     openai_api_key=os.environ.get("OPENROUTER_API_KEY"),
     openai_api_base="https://openrouter.ai/api/v1",
     default_headers={
-        "HTTP-Referer": "http://localhost:3000",
-        "X-Title": "Smarter Excel Agent"
+        "HTTP-Referer": "http://localhost:3000", # Replace with your actual referrer
+        "X-Title": "Universal Excel Agent" 
     }
 ).bind_tools(tools)
 
