@@ -7,12 +7,75 @@ from langchain_core.tools import tool
 from typing import List, Dict, Any
 
 @tool
+def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_header: str, new_value: Any) -> str:
+    """
+    Performs a robust update on a single cell in a sheet with multiple, unstructured tables (like the 'BID' file).
+    It finds the specific table the target row belongs to and uses its local headers to ensure the correct column is updated.
+    """
+    print(f"--- TOOL CALLED: update_cell_in_unstructured_sheet (robust method) for search '{search_value}' ---")
+    if not os.path.exists(file_path):
+        return f"Error: File not found at path: {file_path}"
+    try:
+        workbook = load_workbook(file_path)
+        sheet = workbook.active
+
+        # Step 1: Find the target row
+        target_row_idx = -1
+        for row_idx, row in enumerate(sheet.iter_rows(min_row=1, max_row=sheet.max_row), 1):
+            row_text = ' '.join([str(c.value or '') for c in row])
+            if search_value.lower() in row_text.lower():
+                target_row_idx = row_idx
+                break
+        
+        if target_row_idx == -1:
+            return f"Error: Could not find a row containing '{search_value}'."
+
+        # Step 2: Find the nearest header row for the table this row belongs to
+        header_row_idx = -1
+        header_map = {}
+        for idx in range(target_row_idx - 1, 0, -1):
+            current_row = sheet[idx]
+            # A row is considered a header if it contains at least two of the expected labels
+            potential_headers = [str(cell.value or '').lower() for cell in current_row]
+            if "status" in potential_headers and "descriere scurta" in potential_headers:
+                header_row_idx = idx
+                # Step 3: Build the precise header-to-column map from this specific row
+                for cell in current_row:
+                    if cell.value:
+                        header_map[str(cell.value)] = cell.column
+                break
+        
+        if not header_map:
+            return f"Error: Could not find a valid header row above the row containing '{search_value}'."
+
+        # Step 4: Find the correct column index from our precise map
+        target_col_idx = -1
+        # Allow for partial matches in keys, e.g., 'Status' should match 'Status'
+        for header_text, col_idx in header_map.items():
+            if column_header.lower() in header_text.lower():
+                target_col_idx = col_idx
+                break
+        
+        if target_col_idx == -1:
+            found_headers = ", ".join(header_map.keys())
+            return f"Error: Column '{column_header}' not found in the table's local headers. Found headers: [{found_headers}]."
+
+        # Step 5: Perform the surgical update and provide a detailed success message
+        cell_to_update = sheet.cell(row=target_row_idx, column=target_col_idx)
+        original_value = cell_to_update.value
+        cell_to_update.value = new_value
+        workbook.save(file_path)
+
+        return (f"Update successful. In row {target_row_idx}, found the local header '{column_header}' in column {get_column_letter(target_col_idx)}. "
+                f"Changed cell {get_column_letter(target_col_idx)}{target_row_idx} from '{original_value}' to '{new_value}'.")
+    except Exception as e:
+        return f"An unexpected error occurred during robust update: {e}"
+
+# --- ALL OTHER TOOLS REMAIN UNCHANGED. Only the tool above is modified. ---
+
+@tool
 def delete_row(file_path: str, sheet_name: str, search_value: str) -> str:
-    """
-    Performs a "smart" deletion. It truly removes the row and shifts cells up,
-    while intelligently preserving the sheet's structure, including merged cells.
-    This is the definitive tool for deleting rows from any type of sheet.
-    """
+    """Performs a "smart" deletion. It truly removes the row and shifts cells up, while intelligently preserving the sheet's structure, including merged cells."""
     print(f"--- TOOL CALLED: delete_row (smart shift method) on sheet '{sheet_name}' ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
@@ -22,37 +85,24 @@ def delete_row(file_path: str, sheet_name: str, search_value: str) -> str:
             sheet = workbook.active
         else:
             sheet = workbook[sheet_name]
-
-        # 1. IDENTIFY: Find the target row index
         target_row_idx = -1
         for row_idx, row in enumerate(sheet.iter_rows(), 1):
             row_text = ' '.join([str(c.value or '') for c in row])
             if search_value.lower() in row_text.lower():
                 target_row_idx = row_idx
                 break
-
         if target_row_idx == -1:
             return f"Error: Could not find a row containing '{search_value}'."
-
-        # 2. PROTECT: Find all merged cells below the deleted row, store them, and un-merge them
         merges_to_restore = []
-        # We must iterate a copy, as un-merging modifies the list of merged cells
         for merged_range in list(sheet.merged_cells.ranges):
             if merged_range.min_row > target_row_idx:
-                # Store coordinates and the value from the top-left cell
                 merges_to_restore.append({
-                    "min_row": merged_range.min_row,
-                    "min_col": merged_range.min_col,
-                    "max_row": merged_range.max_row,
-                    "max_col": merged_range.max_col,
+                    "min_row": merged_range.min_row, "min_col": merged_range.min_col,
+                    "max_row": merged_range.max_row, "max_col": merged_range.max_col,
                     "value": merged_range.start_cell.value
                 })
                 sheet.unmerge_cells(str(merged_range))
-
-        # 3. DELETE: Perform the standard row deletion on the now "safe" sheet
         sheet.delete_rows(target_row_idx)
-
-        # 4. RESTORE: Re-apply the merges at their new, shifted-up locations
         for merge_info in merges_to_restore:
             new_min_row = merge_info["min_row"] - 1
             new_range_str = (
@@ -60,16 +110,12 @@ def delete_row(file_path: str, sheet_name: str, search_value: str) -> str:
                 f"{get_column_letter(merge_info['max_col'])}{new_min_row}"
             )
             sheet.merge_cells(new_range_str)
-            # Restore the value to the new top-left cell of the merged range
             top_left_cell = sheet.cell(row=new_min_row, column=merge_info["min_col"])
             top_left_cell.value = merge_info["value"]
-            
         workbook.save(file_path)
         return f"Successfully performed a smart deletion of the row identified by '{search_value}' from sheet '{sheet.title}'."
     except Exception as e:
         return f"An unexpected error occurred during smart deletion: {e}"
-
-# --- ALL OTHER TOOLS REMAIN UNCHANGED. Only `delete_row` is modified. ---
 
 @tool
 def list_sheets(file_path: str) -> str:
@@ -82,40 +128,6 @@ def list_sheets(file_path: str) -> str:
         return f"The available sheets are: {', '.join(workbook.sheetnames)}"
     except Exception as e:
         return f"An error occurred while listing sheets: {e}"
-
-@tool
-def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_header: str, new_value: Any) -> str:
-    """Use this to update a single cell in an unstructured sheet where headers might not be in the first row."""
-    print(f"--- TOOL CALLED: update_cell_in_unstructured_sheet for search '{search_value}' ---")
-    if not os.path.exists(file_path):
-        return f"Error: File not found at path: {file_path}"
-    try:
-        workbook = load_workbook(file_path)
-        sheet = workbook.active
-        target_row_idx = -1
-        for row_idx, row in enumerate(sheet.iter_rows(), 1):
-            row_text = ' '.join([str(c.value or '') for c in row])
-            if search_value.lower() in row_text.lower():
-                target_row_idx = row_idx
-                break
-        if target_row_idx == -1:
-            return f"Error: Could not find a row containing '{search_value}'."
-        target_col_idx = -1
-        for header_row_idx in range(target_row_idx - 1, 0, -1):
-            header_row = sheet[header_row_idx]
-            for cell in header_row:
-                if cell.value and column_header.lower() in str(cell.value).lower():
-                    target_col_idx = cell.column
-                    break
-            if target_col_idx != -1:
-                break
-        if target_col_idx == -1:
-            return f"Error: Could not find a column with header '{column_header}' above the target row."
-        sheet.cell(row=target_row_idx, column=target_col_idx, value=new_value)
-        workbook.save(file_path)
-        return f"Successfully updated the '{column_header}' for '{search_value}' to '{new_value}'."
-    except Exception as e:
-        return f"An unexpected error occurred during unstructured update: {e}"
 
 @tool
 def update_row(file_path: str, sheet_name: str, search_value: str, new_data: Dict[str, Any]) -> str:
