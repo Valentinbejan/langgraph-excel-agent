@@ -5,7 +5,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-# Import the final, complete toolset including the new surgical update tool
+# Import the final, complete toolset including the new styling tool
 from generic_excel_tools import (
     inspect_excel_file, 
     answer_question_from_excel, 
@@ -14,7 +14,10 @@ from generic_excel_tools import (
     list_sheets,
     update_row,
     delete_row,
-    update_cell_in_unstructured_sheet # <-- NEW TOOL
+    update_cell_in_unstructured_sheet,
+    insert_row_after_anchor,
+    insert_row_at_position,
+    apply_styling_to_all_rows  # NEW TOOL
 )
 
 load_dotenv()
@@ -28,7 +31,10 @@ tools = [
     list_sheets,
     update_row,
     delete_row,
-    update_cell_in_unstructured_sheet # <-- NEW TOOL
+    update_cell_in_unstructured_sheet,
+    insert_row_after_anchor,
+    insert_row_at_position,
+    apply_styling_to_all_rows  # NEW TOOL
 ]
 tool_node = ToolNode(tools)
 

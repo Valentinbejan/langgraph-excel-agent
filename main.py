@@ -21,7 +21,8 @@ while not file_path:
 print("-" * 50)
 print(f"File '{file_path}' loaded.")
 print("Universal Excel Bot is ready! Ask questions or give commands about the file.")
-print("Example: 'What are the columns in this file?' or 'Add a row with data [value1, value2] to the main sheet.'")
+print("Example: 'What are the columns in this file?' or 'Add a row with data [value1, value2] under row containing XYZ.'")
+print("You can now add rows above or below specific content!")
 print("Type 'exit' to end.")
 print("-" * 50)
 
