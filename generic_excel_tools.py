@@ -6,6 +6,50 @@ from openpyxl.utils import get_column_letter
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side, NamedStyle
 from langchain_core.tools import tool
 from typing import List, Dict, Any, Optional
+from datetime import datetime
+import shutil
+
+# Track which files have been backed up in this session
+_backed_up_files = set()
+
+def create_backup(file_path: str) -> str:
+    """
+    Creates a backup of the Excel file before modification.
+    Only creates one backup per file per session.
+    Returns the backup file path.
+    """
+    # Normalize the file path
+    file_path = os.path.abspath(file_path)
+    
+    # Check if we've already backed up this file in this session
+    if file_path in _backed_up_files:
+        return f"Backup already exists for this session"
+    
+    try:
+        # Create backups directory if it doesn't exist
+        backup_dir = os.path.join(os.path.dirname(file_path), "backups")
+        os.makedirs(backup_dir, exist_ok=True)
+        
+        # Generate backup filename with timestamp
+        base_name = os.path.basename(file_path)
+        name_without_ext = os.path.splitext(base_name)[0]
+        ext = os.path.splitext(base_name)[1]
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        backup_filename = f"{name_without_ext}_backup_{timestamp}{ext}"
+        backup_path = os.path.join(backup_dir, backup_filename)
+        
+        # Copy the file
+        shutil.copy2(file_path, backup_path)
+        
+        # Mark this file as backed up
+        _backed_up_files.add(file_path)
+        
+        print(f"Backup created: {backup_path}")
+        return backup_path
+    
+    except Exception as e:
+        print(f"Warning: Could not create backup: {e}")
+        return None
 
 def find_local_status_column(sheet, row_idx: int) -> Optional[int]:
     """
@@ -24,10 +68,11 @@ def find_local_status_column(sheet, row_idx: int) -> Optional[int]:
             break
     return None
 
-def copy_cell_format_from_above(sheet, row_idx: int, copy_all_columns: bool = True):
+def copy_cell_format_from_above(sheet, row_idx: int, copy_all_columns: bool = True, skip_fill: bool = True):
     """
-    Copies all formatting (alignment, font, borders) from the row above for each cell in the current row.
+    Copies formatting (alignment, font, borders) from the row above for each cell in the current row.
     If copy_all_columns is True, copies formatting for all columns, not just those with values.
+    If skip_fill is True, does not copy fill/background colors.
     """
     if row_idx <= 1:
         return  # No row above to copy from
@@ -98,21 +143,28 @@ def copy_cell_format_from_above(sheet, row_idx: int, copy_all_columns: bool = Tr
         if above_cell.number_format:
             current_cell.number_format = above_cell.number_format
         
-        # Copy fill (but this might be overridden by status-based styling)
-        if above_cell.fill and above_cell.fill.fill_type:
+        # SKIP copying fill/background colors when skip_fill is True
+        if not skip_fill and above_cell.fill and above_cell.fill.fill_type:
             current_cell.fill = PatternFill(
                 fill_type=above_cell.fill.fill_type,
                 start_color=above_cell.fill.start_color,
                 end_color=above_cell.fill.end_color
             )
 
-def apply_row_style_based_on_status(sheet, row_idx: int, status_col_idx: Optional[int] = None):
+def apply_row_style_based_on_status(sheet, row_idx: int, status_col_idx: Optional[int] = None, is_new_row: bool = True, old_status_value: Optional[str] = None):
     """
     Applies appropriate styling to a row based on its status value.
-    First copies all formatting from the row above, then applies status-specific styling.
+    
+    Args:
+        sheet: The worksheet object
+        row_idx: Row index to apply styling to
+        status_col_idx: Column index of the status column (optional)
+        is_new_row: True if this is a newly inserted row, False if updating existing row
+        old_status_value: The previous status value (only used when is_new_row=False)
     """
-    # First, copy all formatting from the row above (including borders for all cells)
-    copy_cell_format_from_above(sheet, row_idx, copy_all_columns=True)
+    # For new rows, copy formatting from the row above (excluding fill colors)
+    if is_new_row:
+        copy_cell_format_from_above(sheet, row_idx, copy_all_columns=True, skip_fill=True)
     
     if status_col_idx is None:
         # Try to find the local Status column for this row
@@ -122,12 +174,22 @@ def apply_row_style_based_on_status(sheet, row_idx: int, status_col_idx: Optiona
         print(f"Warning: Could not find Status column for row {row_idx}")
         return
     
-    # Get the status value
+    # Get the current status value
     status_cell = sheet.cell(row=row_idx, column=status_col_idx)
     status_value = str(status_cell.value or "").lower().strip()
     
-    # Apply manual styling based on status
-    # We'll use manual styling instead of built-in styles to avoid the StyleProxy error
+    # For updates, check if status has actually changed
+    if not is_new_row and old_status_value is not None:
+        old_status_normalized = str(old_status_value or "").lower().strip()
+        if status_value == old_status_normalized:
+            # Status hasn't changed, don't modify any styling
+            return
+    
+    # Determine styling based on status
+    fill = None
+    font_color = None
+    font_bold = None
+    
     if "done" in status_value:
         fill = PatternFill(start_color="C6EFCE", end_color="C6EFCE", fill_type="solid")
         font_color = "006100"
@@ -141,37 +203,62 @@ def apply_row_style_based_on_status(sheet, row_idx: int, status_col_idx: Optiona
         font_color = "9C0006"
         font_bold = False
     else:
-        return  # No status-based styling needed
+        # For empty or unrecognized status values, remove styling
+        # Clear fill for all cells in the row
+        for cell in sheet[row_idx]:
+            if cell.value is not None:
+                # Remove fill (set to no fill)
+                cell.fill = PatternFill(fill_type=None)
+                
+                # Reset font to default while preserving basic properties
+                if cell.font:
+                    cell.font = Font(
+                        name=cell.font.name,
+                        size=cell.font.size,
+                        bold=False,  # Reset to not bold
+                        italic=cell.font.italic,
+                        vertAlign=cell.font.vertAlign,
+                        underline=cell.font.underline,
+                        strike=cell.font.strike,
+                        color="000000"  # Reset to black
+                    )
+        return  # Exit early since we've removed styling
     
     # Apply the styling to all cells in the row with content
-    for cell in sheet[row_idx]:
-        if cell.value is not None:
-            # Apply fill
-            cell.fill = fill
-            
-            # Update font while preserving other properties
-            if cell.font:
-                cell.font = Font(
-                    name=cell.font.name,
-                    size=cell.font.size,
-                    bold=font_bold,
-                    italic=cell.font.italic,
-                    vertAlign=cell.font.vertAlign,
-                    underline=cell.font.underline,
-                    strike=cell.font.strike,
-                    color=font_color
-                )
+    if fill and font_color is not None:
+        for cell in sheet[row_idx]:
+            if cell.value is not None:
+                # Apply fill
+                cell.fill = fill
+                
+                # Update font while preserving other properties
+                if cell.font:
+                    cell.font = Font(
+                        name=cell.font.name,
+                        size=cell.font.size,
+                        bold=font_bold if font_bold is not None else cell.font.bold,
+                        italic=cell.font.italic,
+                        vertAlign=cell.font.vertAlign,
+                        underline=cell.font.underline,
+                        strike=cell.font.strike,
+                        color=font_color
+                    )
 
 @tool
 def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_header: str, new_value: Any) -> str:
     """
     Performs a robust update on a single cell in a sheet with multiple, unstructured tables (like the 'BID' file).
     It finds the specific table the target row belongs to and uses its local headers to ensure the correct column is updated.
-    Automatically applies styling based on Status column values.
+    Only applies styling if the Status column value has changed.
+    Creates a backup before making changes.
     """
     print(f"--- TOOL CALLED: update_cell_in_unstructured_sheet (robust method) for search '{search_value}' ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
+    
     try:
         workbook = load_workbook(file_path)
         sheet = workbook.active
@@ -219,19 +306,31 @@ def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_
             found_headers = ", ".join(header_map.keys())
             return f"Error: Column '{column_header}' not found in the table's local headers. Found headers: [{found_headers}]."
 
+        # Get the old status value if we're updating the status column
+        old_status_value = None
+        if status_col_idx and "status" in column_header.lower():
+            old_status_value = sheet.cell(row=target_row_idx, column=status_col_idx).value
+        elif status_col_idx:
+            # Get the current status value even if we're not updating status column
+            old_status_value = sheet.cell(row=target_row_idx, column=status_col_idx).value
+
         # Step 5: Perform the surgical update and provide a detailed success message
         cell_to_update = sheet.cell(row=target_row_idx, column=target_col_idx)
         original_value = cell_to_update.value
         cell_to_update.value = new_value
         
-        # Apply styling based on the status column
-        apply_row_style_based_on_status(sheet, target_row_idx, status_col_idx)
+        # Apply styling based on the status column, but only if status has changed
+        apply_row_style_based_on_status(sheet, target_row_idx, status_col_idx, is_new_row=False, old_status_value=old_status_value)
         
         workbook.save(file_path)
 
+        styling_note = ""
+        if "status" in column_header.lower() and str(original_value or "").lower().strip() != str(new_value or "").lower().strip():
+            styling_note = " Row styling has been updated based on the new status."
+        
         return (f"Update successful. In row {target_row_idx}, found the local header '{column_header}' in column {get_column_letter(target_col_idx)}. "
-                f"Changed cell {get_column_letter(target_col_idx)}{target_row_idx} from '{original_value}' to '{new_value}'. "
-                f"Row styling and formatting has been applied based on status.")
+                f"Changed cell {get_column_letter(target_col_idx)}{target_row_idx} from '{original_value}' to '{new_value}'.{styling_note} "
+                f"Backup created: {backup_path}")
     except Exception as e:
         return f"An unexpected error occurred during robust update: {e}"
 
@@ -241,6 +340,7 @@ def insert_row_after_anchor(file_path: str, anchor_text: str, row_data: List[str
     Inserts a new row above or below a row containing the anchor text.
     This actually creates a new row and shifts existing content down, properly handling merged cells.
     Automatically applies styling based on Status column values and copies formatting.
+    Creates a backup before making changes.
     
     Args:
         file_path: Path to the Excel file
@@ -254,6 +354,9 @@ def insert_row_after_anchor(file_path: str, anchor_text: str, row_data: List[str
     
     if position not in ["above", "below"]:
         return f"Error: position must be 'above' or 'below', got '{position}'"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
     
     try:
         workbook = load_workbook(file_path)
@@ -302,8 +405,8 @@ def insert_row_after_anchor(file_path: str, anchor_text: str, row_data: List[str
         for i, cell_value in enumerate(row_data):
             sheet.cell(row=insert_row_idx, column=anchor_col_idx + i, value=cell_value)
         
-        # Apply styling based on status (this will also copy formatting from above)
-        apply_row_style_based_on_status(sheet, insert_row_idx)
+        # Apply styling based on status (this is a new row)
+        apply_row_style_based_on_status(sheet, insert_row_idx, is_new_row=True)
         
         # Restore merged cells with adjusted row positions
         for merge_info in merges_to_restore:
@@ -319,7 +422,7 @@ def insert_row_after_anchor(file_path: str, anchor_text: str, row_data: List[str
         
         workbook.save(file_path)
         
-        return f"Successfully inserted a new row {position} '{anchor_text}' at row {insert_row_idx}, starting at column {get_column_letter(anchor_col_idx)}. Merged cells have been preserved and formatting applied."
+        return f"Successfully inserted a new row {position} '{anchor_text}' at row {insert_row_idx}, starting at column {get_column_letter(anchor_col_idx)}. Merged cells have been preserved and formatting applied. Backup created: {backup_path}"
     
     except Exception as e:
         return f"An unexpected error occurred while inserting row: {e}"
@@ -330,6 +433,7 @@ def insert_row_at_position(file_path: str, sheet_name: str, row_number: int, row
     Inserts a new row at a specific row number in a named sheet.
     Existing rows at and below this position are shifted down, properly handling merged cells.
     Automatically applies styling based on Status column values and copies formatting.
+    Creates a backup before making changes.
     
     Args:
         file_path: Path to the Excel file
@@ -343,6 +447,9 @@ def insert_row_at_position(file_path: str, sheet_name: str, row_number: int, row
     
     if row_number < 1:
         return f"Error: Row number must be 1 or greater, got {row_number}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
     
     try:
         workbook = load_workbook(file_path)
@@ -373,8 +480,8 @@ def insert_row_at_position(file_path: str, sheet_name: str, row_number: int, row
         for col_idx, cell_value in enumerate(row_data, 1):
             sheet.cell(row=row_number, column=col_idx, value=cell_value)
         
-        # Apply styling based on status (this will also copy formatting from above)
-        apply_row_style_based_on_status(sheet, row_number)
+        # Apply styling based on status (this is a new row)
+        apply_row_style_based_on_status(sheet, row_number, is_new_row=True)
         
         # Restore merged cells with adjusted row positions
         for merge_info in merges_to_restore:
@@ -390,7 +497,7 @@ def insert_row_at_position(file_path: str, sheet_name: str, row_number: int, row
         
         workbook.save(file_path)
         
-        return f"Successfully inserted a new row at position {row_number} in sheet '{sheet_name}'. Merged cells have been preserved and formatting applied."
+        return f"Successfully inserted a new row at position {row_number} in sheet '{sheet_name}'. Merged cells have been preserved and formatting applied. Backup created: {backup_path}"
     
     except Exception as e:
         return f"An unexpected error occurred while inserting row: {e}"
@@ -399,12 +506,15 @@ def insert_row_at_position(file_path: str, sheet_name: str, row_number: int, row
 def apply_styling_to_all_rows(file_path: str) -> str:
     """
     Applies appropriate styling to all rows in the Excel file based on their Status values.
-    Also ensures proper formatting is copied from adjacent rows.
-    Useful for refreshing the styling of an existing file.
+    This is a refresh operation that applies consistent styling across the entire file.
+    Creates a backup before making changes.
     """
     print(f"--- TOOL CALLED: apply_styling_to_all_rows ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
     
     try:
         workbook = load_workbook(file_path)
@@ -424,13 +534,15 @@ def apply_styling_to_all_rows(file_path: str) -> str:
                     is_header = "status" in row_values and any(h in row_values for h in ["descriere scurta", "functionalitate", "functionality"])
                     
                     if not is_header:
-                        apply_row_style_based_on_status(sheet, row_idx)
+                        # For refresh operations, we treat all rows as existing rows
+                        # but we don't have old status values, so styling will always be applied
+                        apply_row_style_based_on_status(sheet, row_idx, is_new_row=False, old_status_value=None)
                         rows_styled += 1
             
             sheets_processed.append(f"{sheet_name} ({rows_styled} rows styled)")
         
         workbook.save(file_path)
-        return f"Successfully applied styling and formatting to all rows based on status. Sheets processed: {', '.join(sheets_processed)}"
+        return f"Successfully applied styling and formatting to all rows based on status. Sheets processed: {', '.join(sheets_processed)}. Backup created: {backup_path}"
     
     except Exception as e:
         return f"An unexpected error occurred while applying styling: {e}"
@@ -440,6 +552,7 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
     """
     Adds a new row under a section identified by `anchor_text`.
     Automatically applies styling based on Status column values and copies formatting.
+    Creates a backup before making changes.
     
     Args:
         file_path: Path to the Excel file
@@ -450,6 +563,9 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
     print(f"--- TOOL CALLED: find_and_add_row_in_excel, anchoring to '{anchor_text}', insert_mode: {insert_mode} ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
     
     try:
         workbook = load_workbook(file_path)
@@ -494,8 +610,8 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
             for i, cell_value in enumerate(row_data):
                 sheet.cell(row=insert_row_idx, column=anchor_col_idx + i, value=cell_value)
             
-            # Apply styling based on status (this will also copy formatting from above, including borders)
-            apply_row_style_based_on_status(sheet, insert_row_idx)
+            # Apply styling based on status (this is a new row)
+            apply_row_style_based_on_status(sheet, insert_row_idx, is_new_row=True)
             
             # Restore merged cells with adjusted row positions
             for merge_info in merges_to_restore:
@@ -510,7 +626,7 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
                 sheet.cell(row=new_min_row, column=merge_info["min_col"]).value = merge_info["value"]
             
             workbook.save(file_path)
-            return f"Successfully inserted a new row below '{anchor_text}' at row {insert_row_idx}, starting at column {anchor_col_idx}. Merged cells have been preserved and formatting applied."
+            return f"Successfully inserted a new row below '{anchor_text}' at row {insert_row_idx}, starting at column {anchor_col_idx}. Merged cells have been preserved and formatting applied. Backup created: {backup_path}"
         else:
             # Legacy behavior: find empty row
             insert_row_idx = anchor_row_idx + 1
@@ -522,11 +638,11 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
             for i, cell_value in enumerate(row_data):
                 sheet.cell(row=insert_row_idx, column=anchor_col_idx + i, value=cell_value)
             
-            # Apply styling based on status (this will also copy formatting from above)
-            apply_row_style_based_on_status(sheet, insert_row_idx)
+            # Apply styling based on status (this is a new row)
+            apply_row_style_based_on_status(sheet, insert_row_idx, is_new_row=True)
             
             workbook.save(file_path)
-            return f"Successfully found section '{anchor_text}' and added the new row at row {insert_row_idx}, starting at column {anchor_col_idx}. Formatting and styling applied."
+            return f"Successfully found section '{anchor_text}' and added the new row at row {insert_row_idx}, starting at column {anchor_col_idx}. Formatting and styling applied. Backup created: {backup_path}"
     
     except Exception as e:
         return f"An unexpected error occurred: {e}"
@@ -535,11 +651,16 @@ def find_and_add_row_in_excel(file_path: str, anchor_text: str, row_data: List[s
 def update_row(file_path: str, sheet_name: str, search_value: str, new_data: Dict[str, Any]) -> str:
     """
     Use this tool ONLY for structured sheets where headers are in the FIRST row.
-    Automatically applies styling based on Status column values.
+    Only applies styling if the Status column value has changed.
+    Creates a backup before making changes.
     """
     print(f"--- TOOL CALLED: update_row on sheet '{sheet_name}' ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
+    
     try:
         workbook = load_workbook(file_path)
         if sheet_name not in workbook.sheetnames:
@@ -554,26 +675,47 @@ def update_row(file_path: str, sheet_name: str, search_value: str, new_data: Dic
                 break
         if target_row_idx == -1:
             return f"Error: Could not find a row containing the value '{search_value}'."
+        
+        # Check if we're updating the status column and get old status value
+        old_status_value = None
+        status_col_idx = None
+        if "Status" in headers:
+            status_col_idx = headers["Status"]
+            old_status_value = sheet.cell(row=target_row_idx, column=status_col_idx).value
+        
+        # Perform the updates
         for col_name, new_value in new_data.items():
             if col_name not in headers:
                 return f"Error: Column '{col_name}' not found in the sheet headers."
             col_idx = headers[col_name]
             sheet.cell(row=target_row_idx, column=col_idx).value = new_value
         
-        # Apply styling based on status
-        apply_row_style_based_on_status(sheet, target_row_idx)
+        # Apply styling based on status changes
+        apply_row_style_based_on_status(sheet, target_row_idx, status_col_idx, is_new_row=False, old_status_value=old_status_value)
         
         workbook.save(file_path)
-        return f"Successfully updated the row identified by '{search_value}' in sheet '{sheet_name}'. Styling applied based on status."
+        
+        styling_note = ""
+        if "Status" in new_data and str(old_status_value or "").lower().strip() != str(new_data["Status"] or "").lower().strip():
+            styling_note = " Styling applied based on status change."
+            
+        return f"Successfully updated the row identified by '{search_value}' in sheet '{sheet_name}'.{styling_note} Backup created: {backup_path}"
     except Exception as e:
         return f"An unexpected error occurred during update: {e}"
 
 @tool
 def delete_row(file_path: str, sheet_name: str, search_value: str) -> str:
-    """Performs a "smart" deletion. It truly removes the row and shifts cells up, while intelligently preserving the sheet's structure, including merged cells."""
+    """
+    Performs a "smart" deletion. It truly removes the row and shifts cells up, while intelligently preserving the sheet's structure, including merged cells.
+    Creates a backup before making changes.
+    """
     print(f"--- TOOL CALLED: delete_row (smart shift method) on sheet '{sheet_name}' ---")
     if not os.path.exists(file_path):
         return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
+    
     try:
         workbook = load_workbook(file_path)
         if sheet_name not in workbook.sheetnames:
@@ -609,7 +751,7 @@ def delete_row(file_path: str, sheet_name: str, search_value: str) -> str:
             top_left_cell = sheet.cell(row=new_min_row, column=merge_info["min_col"])
             top_left_cell.value = merge_info["value"]
         workbook.save(file_path)
-        return f"Successfully performed a smart deletion of the row identified by '{search_value}' from sheet '{sheet.title}'."
+        return f"Successfully performed a smart deletion of the row identified by '{search_value}' from sheet '{sheet.title}'. Backup created: {backup_path}"
     except Exception as e:
         return f"An unexpected error occurred during smart deletion: {e}"
 
@@ -666,9 +808,14 @@ def add_row_to_named_sheet(file_path: str, sheet_name: str, row_data: List[str])
     """
     Adds a new row to the end of a SPECIFICALLY NAMED sheet. Use for structured tables.
     Automatically applies styling based on Status column values and copies formatting.
+    Creates a backup before making changes.
     """
     print(f"--- TOOL CALLED: add_row_to_named_sheet to sheet '{sheet_name}' ---")
     if not os.path.exists(file_path): return f"Error: File not found at path: {file_path}"
+    
+    # Create backup before modification
+    backup_path = create_backup(file_path)
+    
     try:
         workbook = load_workbook(file_path)
         if sheet_name not in workbook.sheetnames:
@@ -678,9 +825,9 @@ def add_row_to_named_sheet(file_path: str, sheet_name: str, row_data: List[str])
         
         # Apply styling to the newly added row
         new_row_idx = sheet.max_row
-        apply_row_style_based_on_status(sheet, new_row_idx)
+        apply_row_style_based_on_status(sheet, new_row_idx, is_new_row=True)
         
         workbook.save(file_path)
-        return f"Successfully added the new row to sheet '{sheet_name}' with appropriate styling and formatting."
+        return f"Successfully added the new row to sheet '{sheet_name}' with appropriate styling and formatting. Backup created: {backup_path}"
     except Exception as e:
         return f"An unexpected error occurred: {e}"
