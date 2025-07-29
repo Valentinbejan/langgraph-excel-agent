@@ -1,0 +1,11 @@
+What is the status of "Integrare AD"?
+What is the status of "Dashboard utilizare"?
+Add a new item under "Coduri CPV". The functionality is "AI Contract Analysis", description is "Automated risk assessment", and status is "In testing".
+Update the status of "AI Contract Analysis" to "Done".
+Update the status of "AI Contract Analysis" to be empty.
+Delete the row for "AI Contract Analysis".
+
+What sheets are in this file?
+Add a new project to the Projects sheet. ID is P-005, Name is "Project Zenith", Lead is Williams, Status is "On Hold", Budget is 25000.
+Update Project Zenith. Change its status to "Cancelled" and its budget to 0.
+Delete the project named Project Zenith.

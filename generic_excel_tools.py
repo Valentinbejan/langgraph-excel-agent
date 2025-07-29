@@ -5,44 +5,34 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side, NamedStyle
 from langchain_core.tools import tool
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Union
 from datetime import datetime
 import shutil
-
-# Track which files have been backed up in this session
-_backed_up_files = set()
 
 def create_backup(file_path: str) -> str:
     """
     Creates a backup of the Excel file before modification.
-    Only creates one backup per file per session.
+    Creates a new backup for every change with a unique timestamp.
     Returns the backup file path.
     """
     # Normalize the file path
     file_path = os.path.abspath(file_path)
-    
-    # Check if we've already backed up this file in this session
-    if file_path in _backed_up_files:
-        return f"Backup already exists for this session"
     
     try:
         # Create backups directory if it doesn't exist
         backup_dir = os.path.join(os.path.dirname(file_path), "backups")
         os.makedirs(backup_dir, exist_ok=True)
         
-        # Generate backup filename with timestamp
+        # Generate backup filename with timestamp (including microseconds for uniqueness)
         base_name = os.path.basename(file_path)
         name_without_ext = os.path.splitext(base_name)[0]
         ext = os.path.splitext(base_name)[1]
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]  # Include milliseconds
         backup_filename = f"{name_without_ext}_backup_{timestamp}{ext}"
         backup_path = os.path.join(backup_dir, backup_filename)
         
         # Copy the file
         shutil.copy2(file_path, backup_path)
-        
-        # Mark this file as backed up
-        _backed_up_files.add(file_path)
         
         print(f"Backup created: {backup_path}")
         return backup_path
@@ -245,12 +235,18 @@ def apply_row_style_based_on_status(sheet, row_idx: int, status_col_idx: Optiona
                     )
 
 @tool
-def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_header: str, new_value: Any) -> str:
+def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_header: Union[str, int], new_value: Any) -> str:
     """
     Performs a robust update on a single cell in a sheet with multiple, unstructured tables (like the 'BID' file).
-    It finds the specific table the target row belongs to and uses its local headers to ensure the correct column is updated.
-    Only applies styling if the Status column value has changed.
-    Creates a backup before making changes.
+    
+    Args:
+        file_path: Path to the Excel file
+        search_value: Text to search for in the row
+        column_header: Either a column header name (string) or a column position (integer, 1-based)
+        new_value: The new value to set in the cell
+    
+    When column_header is an integer, it directly uses that column position.
+    When column_header is a string, it searches for that header in the table.
     """
     print(f"--- TOOL CALLED: update_cell_in_unstructured_sheet (robust method) for search '{search_value}' ---")
     if not os.path.exists(file_path):
@@ -274,41 +270,55 @@ def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_
         if target_row_idx == -1:
             return f"Error: Could not find a row containing '{search_value}'."
 
-        # Step 2: Find the nearest header row for the table this row belongs to
-        header_row_idx = -1
-        header_map = {}
-        for idx in range(target_row_idx - 1, 0, -1):
-            current_row = sheet[idx]
-            # A row is considered a header if it contains at least two of the expected labels
-            potential_headers = [str(cell.value or '').lower() for cell in current_row]
-            if any(h in potential_headers for h in ["status", "descriere scurta", "functionalitate"]):
-                header_row_idx = idx
-                # Step 3: Build the precise header-to-column map from this specific row
-                for cell in current_row:
-                    if cell.value:
-                        header_map[str(cell.value)] = cell.column
-                break
-        
-        if not header_map:
-            return f"Error: Could not find a valid header row above the row containing '{search_value}'."
-
-        # Step 4: Find the correct column index from our precise map
+        # Handle column_header as either string (header name) or integer (column position)
         target_col_idx = -1
         status_col_idx = None
-        # Allow for partial matches in keys, e.g., 'Status' should match 'Status'
-        for header_text, col_idx in header_map.items():
-            if column_header.lower() in header_text.lower():
-                target_col_idx = col_idx
-            if "status" in header_text.lower():
-                status_col_idx = col_idx
         
-        if target_col_idx == -1:
-            found_headers = ", ".join(header_map.keys())
-            return f"Error: Column '{column_header}' not found in the table's local headers. Found headers: [{found_headers}]."
+        # If column_header is an integer, use it directly as column index
+        if isinstance(column_header, int):
+            target_col_idx = column_header
+            # Still try to find status column for styling
+            status_col_idx = find_local_status_column(sheet, target_row_idx)
+        else:
+            # Original behavior: search for header
+            # Step 2: Find the nearest header row for the table this row belongs to
+            header_row_idx = -1
+            header_map = {}
+            for idx in range(target_row_idx - 1, 0, -1):
+                current_row = sheet[idx]
+                # A row is considered a header if it contains at least two of the expected labels
+                potential_headers = [str(cell.value or '').lower() for cell in current_row]
+                if any(h in potential_headers for h in ["status", "descriere scurta", "functionalitate"]):
+                    header_row_idx = idx
+                    # Step 3: Build the precise header-to-column map from this specific row
+                    for cell in current_row:
+                        if cell.value:
+                            header_map[str(cell.value)] = cell.column
+                    break
+            
+            if not header_map and isinstance(column_header, str):
+                return f"Error: Could not find a valid header row above the row containing '{search_value}'."
+
+            # Step 4: Find the correct column index from our precise map
+            # Allow for partial matches in keys, e.g., 'Status' should match 'Status'
+            for header_text, col_idx in header_map.items():
+                if column_header.lower() in header_text.lower():
+                    target_col_idx = col_idx
+                if "status" in header_text.lower():
+                    status_col_idx = col_idx
+            
+            if target_col_idx == -1:
+                found_headers = ", ".join(header_map.keys())
+                return f"Error: Column '{column_header}' not found in the table's local headers. Found headers: [{found_headers}]."
+
+        # Validate column index
+        if target_col_idx < 1 or target_col_idx > sheet.max_column:
+            return f"Error: Column index {target_col_idx} is out of range. Sheet has {sheet.max_column} columns."
 
         # Get the old status value if we're updating the status column
         old_status_value = None
-        if status_col_idx and "status" in column_header.lower():
+        if status_col_idx and ((isinstance(column_header, str) and "status" in column_header.lower()) or 
+                               (isinstance(column_header, int) and column_header == status_col_idx)):
             old_status_value = sheet.cell(row=target_row_idx, column=status_col_idx).value
         elif status_col_idx:
             # Get the current status value even if we're not updating status column
@@ -325,10 +335,12 @@ def update_cell_in_unstructured_sheet(file_path: str, search_value: str, column_
         workbook.save(file_path)
 
         styling_note = ""
-        if "status" in column_header.lower() and str(original_value or "").lower().strip() != str(new_value or "").lower().strip():
+        if isinstance(column_header, str) and "status" in column_header.lower() and str(original_value or "").lower().strip() != str(new_value or "").lower().strip():
             styling_note = " Row styling has been updated based on the new status."
         
-        return (f"Update successful. In row {target_row_idx}, found the local header '{column_header}' in column {get_column_letter(target_col_idx)}. "
+        column_desc = f"column {target_col_idx}" if isinstance(column_header, int) else f"local header '{column_header}' in column {get_column_letter(target_col_idx)}"
+        
+        return (f"Update successful. In row {target_row_idx}, found the {column_desc}. "
                 f"Changed cell {get_column_letter(target_col_idx)}{target_row_idx} from '{original_value}' to '{new_value}'.{styling_note} "
                 f"Backup created: {backup_path}")
     except Exception as e:
