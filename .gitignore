@@ -1,12 +1,21 @@
+# .gitignore
+
 # Python virtual environment
 venv/
+/venv/
+__pycache__/
 
-# File with secret API keys
+# Environment variables
 .env
 
-# Python cache files
-__pycache__/
-*.pyc
+# IDE and OS files
+.vscode/
+.idea/
+*.DS_Store
 
-# Ignore Excel files to avoid tracking data changes in version control
+# Backup files
+backups/
+
+# Any Excel files you are using for testing
 *.xlsx
+*.xls

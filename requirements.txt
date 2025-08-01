@@ -1,0 +1,16 @@
+# requirements.txt
+
+# Core AI and agent framework libraries
+langchain
+langgraph
+langchain-openai
+
+# Library for interacting with .env files
+python-dotenv
+
+# Libraries for Excel manipulation
+pandas
+openpyxl
+
+# Used by pandas for reading .xlsx files
+xlrd

@@ -5,7 +5,27 @@ Update the status of "AI Contract Analysis" to "Done".
 Update the status of "AI Contract Analysis" to be empty.
 Delete the row for "AI Contract Analysis".
 
+
+I just updated some statuses in the file manually. Can you refresh all the styling to match?
+
+
 What sheets are in this file?
 Add a new project to the Projects sheet. ID is P-005, Name is "Project Zenith", Lead is Williams, Status is "On Hold", Budget is 25000.
 Update Project Zenith. Change its status to "Cancelled" and its budget to 0.
 Delete the project named Project Zenith.
+
+
+
+
+
+Care este stadiul pentru „Integrare AD”?
+Care este stadiul pentru „Dashboard utilizare”?
+Adaugă un nou element sub „Coduri CPV”. Funcționalitatea este „Analiză AI a contractelor”, descrierea este „Evaluare automată a riscurilor”, iar stadiul este „in testare”.
+Actualizează stadiul pentru „Analiză AI a contractelor” la „Done”.
+Actualizează stadiul pentru „Analiză AI a contractelor” să fie gol.
+Șterge rândul pentru „Analiză AI a contractelor”.
+
+Ce foi există în acest fișier?
+Adaugă un proiect nou în foaia Projects. ID-ul este P-005, Numele este „Proiect Zenith”, Liderul este Williams, Stadiul este „În așteptare”, Bugetul este 25000.
+Actualizează Proiectul Zenith. Schimbă stadiul la „Anulat” și bugetul la 0.
+Șterge proiectul numit Proiect Zenith.
